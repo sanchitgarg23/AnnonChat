@@ -7,3 +7,7 @@ server/.env
 server/server.log
 server/storage.json
 .env
+
+# Redis snapshots
+dump.rdb
+*.rdb
