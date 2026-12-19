@@ -11,6 +11,8 @@ interface UserContextType {
   nickname: string;
   bio: string;
   matchPreference: 'M' | 'F' | 'Any';
+  mode: 'verified' | 'text';
+  interests: string[];
   setUserInfo: (info: Partial<UserContextType>) => void;
   isLoading: boolean;
 }
@@ -25,6 +27,8 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
   const [nickname, setNickname] = useState('');
   const [bio, setBio] = useState('');
   const [matchPreference, setMatchPreference] = useState<'M' | 'F' | 'Any'>('Any');
+  const [mode, setMode] = useState<'verified' | 'text'>('verified');
+  const [interests, setInterests] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
@@ -62,6 +66,8 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
     if (info.nickname !== undefined) setNickname(info.nickname);
     if (info.bio !== undefined) setBio(info.bio);
     if (info.matchPreference !== undefined) setMatchPreference(info.matchPreference);
+    if (info.mode !== undefined) setMode(info.mode);
+    if (info.interests !== undefined) setInterests(info.interests);
 
     if (typeof window !== 'undefined' && (info.genderVerified !== undefined || info.gender !== undefined || info.verificationToken !== undefined)) {
       const verified = info.genderVerified ?? genderVerified;
@@ -89,6 +95,8 @@ export function UserProvider({ children }: { children: React.ReactNode }) {
       nickname, 
       bio, 
       matchPreference,
+      mode,
+      interests,
       setUserInfo,
       isLoading
     }}>

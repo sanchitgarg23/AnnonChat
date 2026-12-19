@@ -85,6 +85,11 @@ function AnimatedHero() {
                 Start Chatting <MoveRight className="w-5 h-5" />
               </Button>
             </Link>
+            <Link href="/profile?mode=text">
+               <Button size="lg" variant="secondary" className="gap-4 w-full sm:w-auto text-lg hover:bg-gray-50 active:scale-95 transition-all text-gray-600">
+                No camera? Text only
+              </Button>
+            </Link>
             <Link href="#how-it-works">
                <Button size="lg" variant="secondary" className="gap-4 w-full sm:w-auto text-lg hover:bg-gray-50 active:scale-95 transition-all text-gray-600">
                 How it works

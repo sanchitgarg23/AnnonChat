@@ -273,7 +273,8 @@ class RedisMatchQueue {
   async findMatch(user) {
     // Fetch top 50 candidates from the global pool (Scaling optimization)
     const queueData = await pubClient.lRange(REDIS_KEYS.QUEUE, 0, 49);
-    
+    const candidates = [];
+
     for (let i = 0; i < queueData.length; i++) {
         let u;
         try {
@@ -293,26 +294,35 @@ class RedisMatchQueue {
         const selfMatch = u.id === user.id;
         const sameDevice = u.deviceId === user.deviceId;
         const allowSameDevice = true; // DEV OVERRIDE
-        
+
+        // Text-only (unverified) users only ever meet other text-only users
+        const sameMode = !!u.textOnly === !!user.textOnly;
         const genderMatch = (user.matchPreference === 'Any' || u.gender === user.matchPreference);
         const partnerPrefMatch = (u.matchPreference === 'Any' || user.gender === u.matchPreference);
-        
-        const blocked = await isBlocked(user.deviceId, u.deviceId) || await isBlocked(u.deviceId, user.deviceId);
-        const isRepeat = false;
 
-        if (!selfMatch && (allowSameDevice || !sameDevice) && genderMatch && partnerPrefMatch && !blocked && !isRepeat) {
-            const stillConnected = await this.isSocketActive(u.id);
-            if (!stillConnected) {
-                await pubClient.lRem(REDIS_KEYS.QUEUE, 0, queueData[i]);
-                continue;
-            }
-            // Found a match! Try to remove them from the list atomically
-            const removedCount = await pubClient.lRem(REDIS_KEYS.QUEUE, 1, queueData[i]);
-            if (removedCount > 0) {
-                return u;
-            }
-            // If removedCount is 0, someone else snagged this partner. Continue searching.
+        const blocked = await isBlocked(user.deviceId, u.deviceId) || await isBlocked(u.deviceId, user.deviceId);
+
+        if (!selfMatch && sameMode && (allowSameDevice || !sameDevice) && genderMatch && partnerPrefMatch && !blocked) {
+            const mine = new Set(user.interests || []);
+            const common = (u.interests || []).filter((t) => mine.has(t));
+            candidates.push({ u, raw: queueData[i], common });
         }
+    }
+
+    // Prefer partners who share the most interests; ties keep queue order.
+    candidates.sort((a, b) => b.common.length - a.common.length);
+    for (const c of candidates) {
+        const stillConnected = await this.isSocketActive(c.u.id);
+        if (!stillConnected) {
+            await pubClient.lRem(REDIS_KEYS.QUEUE, 0, c.raw);
+            continue;
+        }
+        // Found a match! Try to remove them from the list atomically
+        const removedCount = await pubClient.lRem(REDIS_KEYS.QUEUE, 1, c.raw);
+        if (removedCount > 0) {
+            return { ...c.u, commonInterests: c.common };
+        }
+        // Someone else snagged this partner. Try the next one.
     }
     return null;
   }
@@ -364,7 +374,8 @@ app.use(express.json({ limit: '10mb' }));
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
   cors: corsOptions,
-  transports: ['websocket', 'polling']
+  transports: ['websocket', 'polling'],
+  maxHttpBufferSize: 2e6 // room for 1MB images after base64 encoding
 });
 
 // Implementation of Redis Scaling Adapter (Phase 9)
@@ -387,6 +398,44 @@ function isPIIDetected(text) {
 
 const BadWordsFilter = require('bad-words');
 const profanityFilter = (typeof BadWordsFilter === 'function') ? new BadWordsFilter() : new BadWordsFilter.Filter();
+
+const MATCH_LOCK_KEY = 'anonchat:matchlock';
+async function acquireMatchLock() {
+  const token = crypto.randomBytes(8).toString('hex');
+  for (let i = 0; i < 40; i++) {
+    const ok = await pubClient.set(MATCH_LOCK_KEY, token, { NX: true, PX: 3000 });
+    if (ok) return token;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error('match lock timeout');
+}
+async function releaseMatchLock(token) {
+  if ((await pubClient.get(MATCH_LOCK_KEY)) === token) await pubClient.del(MATCH_LOCK_KEY);
+}
+
+const MAX_INTERESTS = 5;
+function sanitizeInterests(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const tag = item.toLowerCase().replace(/[^a-z0-9 +#-]/g, '').replace(/\s+/g, ' ').trim();
+    if (tag.length < 2 || tag.length > 20) continue;
+    if (profanityFilter.isProfane(tag)) continue;
+    if (!out.includes(tag)) out.push(tag);
+    if (out.length >= MAX_INTERESTS) break;
+  }
+  return out;
+}
+
+const IMAGE_DATA_URL = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const MAX_IMAGE_CHARS = 1_400_000; // ~1MB of binary after base64
+const IMAGE_COOLDOWN_MS = 3000;
+const MAX_IMAGES_PER_SOCKET = 20;
+
+// Grace period so a brief network drop doesn't end the chat for the partner.
+const RECONNECT_GRACE_MS = 8000;
+const pendingLeaves = new Map(); // `${roomId}:${roomKey}` -> timeout
 
 io.on('connection', async (socket) => {
 
@@ -418,18 +467,24 @@ io.on('connection', async (socket) => {
       socket.emit('error', { message: 'Invalid profile data. Please complete your profile first.' });
       return;
     }
-    if (!userData.gender || !userData.genderVerified) {
-      socket.emit('error', { message: 'Gender verification is required before matching.' });
-      return;
-    }
-    const verificationPayload = verifyVerificationToken(userData.verificationToken);
-    if (
-      !verificationPayload ||
-      verificationPayload.deviceId !== userData.deviceId ||
-      verificationPayload.gender !== userData.gender
-    ) {
-      socket.emit('error', { message: 'Verification expired or invalid. Please verify again.' });
-      return;
+    const textOnly = userData.mode === 'text';
+    if (textOnly) {
+      // Camera-free mode: no gender, matches only with other text-only users.
+      userData = { ...userData, gender: 'U', matchPreference: 'Any' };
+    } else {
+      if (!userData.gender || !userData.genderVerified) {
+        socket.emit('error', { message: 'Gender verification is required before matching.' });
+        return;
+      }
+      const verificationPayload = verifyVerificationToken(userData.verificationToken);
+      if (
+        !verificationPayload ||
+        verificationPayload.deviceId !== userData.deviceId ||
+        verificationPayload.gender !== userData.gender
+      ) {
+        socket.emit('error', { message: 'Verification expired or invalid. Please verify again.' });
+        return;
+      }
     }
     // Check for active bans (Redis-Backed)
     const pseudoId = pseudonymize(userData.deviceId);
@@ -469,15 +524,28 @@ io.on('connection', async (socket) => {
       bio: userData.bio,
       gender: userData.gender,
       matchPreference: userData.matchPreference,
+      textOnly,
+      interests: sanitizeInterests(userData.interests),
       deviceId: pseudoId
     };
     
     
+    // Serialize "look for a partner, else join the queue" so two users arriving at the
+    // same moment can't both miss each other.
     let partner;
+    let lockToken = null;
     try {
+      lockToken = await acquireMatchLock();
       partner = await matchQueue.findMatch(user);
+      if (!partner) {
+        await matchQueue.add(user);
+        await releaseMatchLock(lockToken);
+        return;
+      }
+      await releaseMatchLock(lockToken);
     } catch (err) {
       console.error('Matchmaking error:', err);
+      if (lockToken) await releaseMatchLock(lockToken).catch(() => {});
       socket.emit('error', { message: 'Matchmaking is temporarily unavailable. Please try again shortly.' });
       return;
     }
@@ -497,13 +565,17 @@ io.on('connection', async (socket) => {
 
       const { keyA, keyB } = await createRoom(roomId, user.deviceId, partner.deviceId);
       // Partners only ever see nickname, bio and gender - never deviceId.
-      const publicProfile = (u) => ({ nickname: u.nickname, bio: u.bio, gender: u.gender });
+      const common = partner.commonInterests || [];
+      const publicProfile = (u) => ({
+        nickname: u.nickname,
+        bio: u.bio,
+        gender: u.gender,
+        textOnly: !!u.textOnly,
+        commonInterests: common
+      });
       // Cross-server emit works automatically because of Redis Adapter
       io.to(partner.id).emit('match_found', { roomId, roomKey: keyB, partner: publicProfile(user) });
       socket.emit('match_found', { roomId, roomKey: keyA, partner: publicProfile(partner) });
-      
-    } else {
-      await matchQueue.add(user);
     }
   });
 
@@ -536,6 +608,15 @@ io.on('connection', async (socket) => {
       return;
     }
     socket.join(roomId);
+    socket.data.roomId = roomId;
+    socket.data.roomKey = roomKey;
+    socket.data.left = false;
+    const pendingKey = `${roomId}:${roomKey}`;
+    if (pendingLeaves.has(pendingKey)) {
+      clearTimeout(pendingLeaves.get(pendingKey));
+      pendingLeaves.delete(pendingKey);
+    }
+    socket.to(roomId).emit('partner_connection', { online: true });
   });
 
   socket.on('send_message', ({ roomId, message }) => {
@@ -554,7 +635,18 @@ io.on('connection', async (socket) => {
 
   socket.on('send_image', ({ roomId, image }) => {
     if (!socket.rooms.has(roomId)) return;
-    if (!image || typeof image !== 'string' || !image.startsWith('data:image')) return;
+    if (typeof image !== 'string' || image.length > MAX_IMAGE_CHARS || !IMAGE_DATA_URL.test(image)) {
+      socket.emit('error', { message: 'Only PNG, JPEG, WebP or GIF images up to 1MB are allowed.' });
+      return;
+    }
+    const nowTs = Date.now();
+    socket.data.imageCount = socket.data.imageCount || 0;
+    if (nowTs - (socket.data.lastImageAt || 0) < IMAGE_COOLDOWN_MS || socket.data.imageCount >= MAX_IMAGES_PER_SOCKET) {
+      socket.emit('error', { message: 'You are sending images too quickly. Please wait a moment.' });
+      return;
+    }
+    socket.data.lastImageAt = nowTs;
+    socket.data.imageCount++;
     socket.to(roomId).emit('receive_message', {
       senderId: socket.id,
       image: image,
@@ -569,20 +661,28 @@ io.on('connection', async (socket) => {
 
   socket.on('leave_chat', (roomId) => {
     if (!socket.rooms.has(roomId)) return;
+    socket.data.left = true;
     socket.to(roomId).emit('partner_left');
     socket.leave(roomId);
   });
 
-  socket.on('disconnect', async () => {
-    // In cross-server, the socket is already gone from this instance.
-    // Cleanup of the Redis queue is handled during the findMatch process.
-    const rooms = Array.from(socket.rooms);
-    rooms.forEach(room => {
-      if (room.startsWith('room_')) {
-        metrics.activeSessions = Math.max(0, metrics.activeSessions - 0.5);
-        socket.to(room).emit('partner_left');
-      }
+  // 'disconnecting' fires while socket.rooms is still populated ('disconnect' is too late).
+  socket.on('disconnecting', () => {
+    Array.from(socket.rooms).forEach(room => {
+      if (!room.startsWith('room_') || socket.data.left) return;
+      metrics.activeSessions = Math.max(0, metrics.activeSessions - 0.5);
+      // Warn the partner now, but only end the chat if we don't come back in time.
+      socket.to(room).emit('partner_connection', { online: false });
+      const pendingKey = `${room}:${socket.data.roomKey}`;
+      const timer = setTimeout(() => {
+        pendingLeaves.delete(pendingKey);
+        io.to(room).emit('partner_left');
+      }, RECONNECT_GRACE_MS);
+      pendingLeaves.set(pendingKey, timer);
     });
+  });
+
+  socket.on('disconnect', async () => {
     if (pubClient.isReady) {
       try {
         await matchQueue.removeBySocketId(socket.id);

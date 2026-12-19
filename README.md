@@ -25,6 +25,10 @@ Key goals achieved:
 8. **Daily match limits**
 9. **Redis-backed horizontal scaling**
 10. **Admin metrics + system status endpoints**
+11. **Text-only mode** (no camera; matched only with other text-only users)
+12. **Interest tags** (up to 5; partners sharing the most interests are preferred)
+13. **Hidden-by-default images** (tap to reveal, type/size/rate limits)
+14. **Reconnect grace period** (8 seconds before a dropped partner ends the chat)
 
 ## Privacy-First Design (Deep Dive)
 

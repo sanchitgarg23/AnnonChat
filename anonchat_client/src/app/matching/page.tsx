@@ -11,7 +11,7 @@ let socket: Socket;
 
 export default function MatchingPage() {
   const router = useRouter();
-  const { nickname, gender, matchPreference, deviceId, bio, genderVerified, verificationToken } = useUser();
+  const { nickname, gender, matchPreference, deviceId, bio, genderVerified, verificationToken, mode, interests } = useUser();
   const [status, setStatus] = useState('Searching...');
   const [errorStatus, setErrorStatus] = useState<string | null>(null);
 
@@ -29,7 +29,7 @@ export default function MatchingPage() {
     socket.on('connect', () => {
       setStatus('Searching...');
       setErrorStatus(null);
-      if (!genderVerified || !gender || !verificationToken) {
+      if (mode !== 'text' && (!genderVerified || !gender || !verificationToken)) {
         setErrorStatus('Verification required. Please verify before matching.');
         socket.disconnect();
         return;
@@ -41,7 +41,9 @@ export default function MatchingPage() {
         deviceId,
         bio,
         genderVerified,
-        verificationToken
+        verificationToken,
+        mode,
+        interests
       });
     });
 
@@ -68,7 +70,7 @@ export default function MatchingPage() {
     return () => {
       if (socket) socket.disconnect();
     };
-  }, [nickname, gender, matchPreference, deviceId, bio, genderVerified, verificationToken, router]);
+  }, [nickname, gender, matchPreference, deviceId, bio, genderVerified, verificationToken, mode, interests, router]);
 
   return (
     <div className="min-h-screen bg-white font-sans text-main">

@@ -146,6 +146,9 @@ export default function LandingPage() {
                <Link href="/verify" className="btn-primary scale-110 shadow-xl shadow-green-500/30">
                  Find a Partner
                </Link>
+               <Link href="/profile?mode=text" className="text-[10px] font-black text-gray-400 hover:text-gray-700 uppercase tracking-widest">
+                 or chat text-only, no camera
+               </Link>
                <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mt-4">
                  Join {stats.onlineUsers > 0 ? stats.onlineUsers : '12,302'} people online right now
                </span>

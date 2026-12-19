@@ -24,6 +24,9 @@ export default function ChatPage() {
   const [roomId, setRoomId] = useState<string | null>(null);
   const [isPartnerTyping, setIsPartnerTyping] = useState(false);
   const [ownId, setOwnId] = useState<string | null>(null);
+  const [connected, setConnected] = useState(true);
+  const [partnerOnline, setPartnerOnline] = useState(true);
+  const [revealed, setRevealed] = useState<Set<number>>(new Set());
   const socketRef = useRef<Socket | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const messageListRef = useRef<HTMLDivElement>(null);
@@ -64,7 +67,11 @@ export default function ChatPage() {
     });
     socketRef.current = socket;
 
+    socket.on('disconnect', () => setConnected(false));
+    socket.on('partner_connection', ({ online }: { online: boolean }) => setPartnerOnline(online));
+
     socket.on('connect', () => {
+      setConnected(true);
       setOwnId(socket.id || null);
       socket.emit('join_room', { roomId: storedRoom, roomKey: storedKey });
     });
@@ -194,12 +201,23 @@ export default function ChatPage() {
                       <span className="w-1 h-1 bg-primary rounded-full animate-bounce [animation-delay:0.4s]"></span>
                     </div>
                   ) : (
-                    <span className="text-[10px] text-gray-400 font-black uppercase tracking-widest">Active Session</span>
+                    <span className={`text-[10px] font-black uppercase tracking-widest ${connected && partnerOnline ? 'text-gray-400' : 'text-amber-500'}`}>
+                      {!connected ? 'Reconnecting...' : !partnerOnline ? 'Partner reconnecting...' : 'Active Session'}
+                    </span>
                   )}
                 </div>
               </div>
             </div>
           </div>
+
+          {partner?.commonInterests?.length > 0 && (
+            <div className="px-8 py-3 border-b border-gray-100 bg-green-50/50 flex flex-wrap items-center gap-2">
+              <span className="text-[10px] font-black uppercase tracking-widest text-green-600">You both like</span>
+              {partner.commonInterests.map((t: string) => (
+                <span key={t} className="px-3 py-1 rounded-full bg-white border border-green-100 text-[10px] font-black uppercase tracking-wider text-green-700">{t}</span>
+              ))}
+            </div>
+          )}
 
           {/* Messages Area */}
           <div ref={messageListRef} className="flex-1 overflow-y-auto p-8 space-y-6 custom-scrollbar scroll-smooth bg-white">
@@ -218,7 +236,20 @@ export default function ChatPage() {
                 }`}>
                   {msg.image ? (
                     <div className="p-2">
-                      <img src={msg.image} alt="Shared" onLoad={scrollToBottom} className="rounded-xl w-full h-auto max-h-64 object-cover" />
+                      {msg.senderId === ownId || revealed.has(i) ? (
+                        <img src={msg.image} alt="Shared" onLoad={scrollToBottom} className="rounded-xl w-full h-auto max-h-64 object-cover" />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setRevealed(prev => new Set(prev).add(i))}
+                          className="relative block w-full overflow-hidden rounded-xl"
+                        >
+                          <img src={msg.image} alt="Hidden image" onLoad={scrollToBottom} className="rounded-xl w-full h-auto max-h-64 object-cover blur-2xl scale-110" />
+                          <span className="absolute inset-0 flex items-center justify-center bg-black/30 text-white text-[10px] font-black uppercase tracking-widest px-4 text-center">
+                            Image hidden. Tap to view
+                          </span>
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <div className="px-6 py-4">

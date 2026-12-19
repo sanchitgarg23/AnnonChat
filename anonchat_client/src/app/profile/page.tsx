@@ -11,12 +11,20 @@ const profanityFilter = new Filter();
 
 export default function ProfilePage() {
   const router = useRouter();
-  const { nickname, bio, matchPreference, setUserInfo, gender } = useUser();
+  const { nickname, bio, matchPreference, setUserInfo, gender, mode, interests } = useUser();
   const [localNickname, setLocalNickname] = useState(nickname);
   const [localBio, setLocalBio] = useState(bio);
   const [localPreference, setLocalPreference] = useState(matchPreference);
+  const [localInterests, setLocalInterests] = useState(interests.join(', '));
   const [error, setError] = useState('');
   const [matchesLeft, setMatchesLeft] = useState<number | null>(null);
+
+  useEffect(() => {
+    // Each visit sets the mode explicitly: ?mode=text skips camera verification.
+    const wantsText = new URLSearchParams(window.location.search).get('mode') === 'text';
+    setUserInfo({ mode: wantsText ? 'text' : 'verified' });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     const count = DeviceIdentity.getMatchCount();
@@ -56,10 +64,23 @@ export default function ProfilePage() {
       return;
     }
 
+    const tags = Array.from(new Set(
+      localInterests
+        .split(',')
+        .map((t) => t.toLowerCase().replace(/[^a-z0-9 +#-]/g, '').trim())
+        .filter((t) => t.length >= 2 && t.length <= 20)
+    )).slice(0, 5);
+
+    if (tags.some((t) => profanityFilter.isProfane(t))) {
+      setError('Please avoid profanity in your interests.');
+      return;
+    }
+
     setUserInfo({
       nickname: localNickname,
       bio: localBio,
-      matchPreference: localPreference
+      matchPreference: mode === 'text' ? 'Any' : localPreference,
+      interests: tags
     });
 
     router.push('/matching');
@@ -111,7 +132,7 @@ export default function ProfilePage() {
                 <div className="space-y-2 min-w-[140px]">
                     <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1 text-right block">AI Status</label>
                     <div className={`h-[54px] flex items-center justify-center rounded-2xl text-[10px] font-black uppercase tracking-wider px-4 border ${gender ? 'bg-green-50 text-green-600 border-green-100' : 'bg-gray-50 text-gray-400 border-gray-100'}`}>
-                        {gender ? (
+                        {mode === 'text' ? 'Text only' : gender ? (
                             <>
                               <span className="w-1.5 h-1.5 rounded-full bg-green-500 mr-2 animate-pulse"></span>
                                Verified {gender === 'M' ? 'Male' : 'Female'}
@@ -134,7 +155,26 @@ export default function ProfilePage() {
               />
             </div>
 
+            {/* Interests */}
+            <div className="space-y-2">
+              <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">
+                Interests <span className="normal-case tracking-normal font-bold text-gray-300">(optional, up to 5, comma separated)</span>
+              </label>
+              <input
+                type="text"
+                value={localInterests}
+                onChange={(e) => setLocalInterests(e.target.value)}
+                placeholder="music, football, coding"
+                className="w-full bg-gray-50 border border-gray-100 rounded-2xl px-5 py-4 focus:outline-none focus:border-primary/50 focus:ring-2 focus:ring-primary/10 transition-all text-sm font-medium text-main placeholder:text-gray-300"
+              />
+            </div>
+
             {/* Looking For */}
+            {mode === 'text' ? (
+              <p className="text-xs font-bold text-gray-400 bg-gray-50 border border-gray-100 rounded-2xl p-4 leading-relaxed">
+                Text-only mode: no camera needed. You will be matched with other text-only users.
+              </p>
+            ) : (
             <div className="space-y-4">
               <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest ml-1">I want to talk to</label>
               <div className="flex gap-3">
@@ -168,6 +208,7 @@ export default function ProfilePage() {
                 })}
               </div>
             </div>
+            )}
 
             {error && (
               <div className="bg-red-50 border border-red-100 text-red-500 p-4 rounded-2xl text-xs font-bold text-center">
