@@ -293,7 +293,7 @@ class RedisMatchQueue {
         // Compatibility Checks
         const selfMatch = u.id === user.id;
         const sameDevice = u.deviceId === user.deviceId;
-        const allowSameDevice = true; // DEV OVERRIDE
+        const allowSameDevice = process.env.ALLOW_SAME_DEVICE === 'true'; // dev only: lets one device match itself (two tabs)
 
         // Text-only (unverified) users only ever meet other text-only users
         const sameMode = !!u.textOnly === !!user.textOnly;
@@ -434,7 +434,7 @@ const IMAGE_COOLDOWN_MS = 3000;
 const MAX_IMAGES_PER_SOCKET = 20;
 
 // Grace period so a brief network drop doesn't end the chat for the partner.
-const RECONNECT_GRACE_MS = 8000;
+const RECONNECT_GRACE_MS = Number(process.env.RECONNECT_GRACE_MS || 8000);
 const pendingLeaves = new Map(); // `${roomId}:${roomKey}` -> timeout
 
 io.on('connection', async (socket) => {

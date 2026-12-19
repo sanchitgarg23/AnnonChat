@@ -1,0 +1,4 @@
+frontend
+__pycache__
+venv
+*.log

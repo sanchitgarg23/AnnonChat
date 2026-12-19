@@ -1,5 +1,7 @@
 # AnonChat
 
+> Quick start: `cp .env.example .env`, fill in the two secrets, then `docker compose up --build`. See [DEPLOY.md](DEPLOY.md) for Vercel + Docker hosting. Tests: `cd server && npm test` (needs Redis).
+
 AnonChat is a privacy-first, real-time, 1-to-1 anonymous chat platform with AI-backed human verification, safety controls, and a Redis-powered matchmaking queue. The system is built to be stateless for chat content and scalable across multiple server instances.
 
 ## What This Project Delivers

@@ -1,7 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // Produces a minimal server for Docker. Vercel ignores this and builds its own way.
+  output: "standalone",
 };
 
 export default nextConfig;

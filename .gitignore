@@ -6,3 +6,4 @@ venv/
 server/.env
 server/server.log
 server/storage.json
+.env
