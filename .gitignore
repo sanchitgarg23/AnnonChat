@@ -1,0 +1,8 @@
+node_modules/
+venv/
+# local/private
+.DS_Store
+**/.DS_Store
+server/.env
+server/server.log
+server/storage.json
