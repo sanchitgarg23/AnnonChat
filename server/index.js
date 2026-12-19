@@ -57,6 +57,23 @@ if (!VERIFICATION_TOKEN_SECRET) {
   console.warn('WARNING: VERIFICATION_TOKEN_SECRET not set; using a temporary random secret.');
 }
 
+// Pseudonymization: raw device fingerprints / IPs are never stored. We keep only a
+// keyed hash that is salted with a secret and a ~30-day epoch, so identifiers cannot
+// be reversed and stop being linkable after the epoch rolls over.
+const ID_EPOCH_MS = 30 * 24 * 60 * 60 * 1000;
+const PSEUDONYM_KEY = crypto
+  .createHmac('sha256', VERIFICATION_TOKEN_SECRET)
+  .update('anonchat:pseudonym:v1')
+  .digest();
+function pseudonymize(raw) {
+  const epoch = Math.floor(Date.now() / ID_EPOCH_MS);
+  return crypto
+    .createHmac('sha256', PSEUDONYM_KEY)
+    .update(`${epoch}:${String(raw)}`)
+    .digest('hex')
+    .slice(0, 32);
+}
+
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 function requireAdmin(req, res, next) {
   const provided = String(req.get('x-admin-key') || '');
@@ -119,7 +136,7 @@ subClient.on('error', (err) => console.error('Redis Sub Error:', err));
 
 // Redis State Migration Helpers (Phase 9)
 const REDIS_KEYS = {
-  BANS: 'anonchat:bans',
+  BAN_PREFIX: 'anonchat:ban:',
   BLOCKS: 'anonchat:blocks:', // suffix with deviceId
   MATCH_COUNTS_PREFIX: 'anonchat:match_counts:',
   QUEUE: 'anonchat:queue',
@@ -128,6 +145,7 @@ const REDIS_KEYS = {
   ROOM_PREFIX: 'anonchat:room:'
 };
 const ROOM_TTL_SECONDS = 2 * 60 * 60;
+const QUEUE_MAX_AGE_MS = 5 * 60 * 1000;
 const BLOCK_TTL_SECONDS = 30 * 24 * 60 * 60;
 
 // A room maps per-participant secret keys -> deviceId. Keys are only ever sent to
@@ -157,16 +175,14 @@ function getDailyMatchKey() {
 }
 
 async function getBans(deviceId) {
-  const ban = await pubClient.hGet(REDIS_KEYS.BANS, deviceId);
+  const ban = await pubClient.get(REDIS_KEYS.BAN_PREFIX + deviceId);
   return ban ? JSON.parse(ban) : null;
 }
 
+// Bans are stored as individual keys that Redis deletes automatically on expiry.
 async function setBan(deviceId, banInfo) {
-  await pubClient.hSet(REDIS_KEYS.BANS, deviceId, JSON.stringify(banInfo));
-}
-
-async function clearBan(deviceId) {
-  await pubClient.hDel(REDIS_KEYS.BANS, deviceId);
+  const ttl = Math.max(1, Math.ceil((banInfo.expiry - Date.now()) / 1000));
+  await pubClient.set(REDIS_KEYS.BAN_PREFIX + deviceId, JSON.stringify(banInfo), { EX: ttl });
 }
 
 async function isBlocked(myDeviceId, targetDeviceId) {
@@ -267,6 +283,12 @@ class RedisMatchQueue {
           continue;
         }
         
+        // Drop entries that have waited too long (privacy: don't keep profiles in the pool)
+        if (!u.timestamp || Date.now() - u.timestamp > QUEUE_MAX_AGE_MS) {
+          await pubClient.lRem(REDIS_KEYS.QUEUE, 0, queueData[i]);
+          continue;
+        }
+
         // Compatibility Checks
         const selfMatch = u.id === user.id;
         const sameDevice = u.deviceId === user.deviceId;
@@ -276,7 +298,7 @@ class RedisMatchQueue {
         const partnerPrefMatch = (u.matchPreference === 'Any' || user.gender === u.matchPreference);
         
         const blocked = await isBlocked(user.deviceId, u.deviceId) || await isBlocked(u.deviceId, user.deviceId);
-        const isRepeat = user.lastPartnerId === u.deviceId || u.lastPartnerId === user.deviceId;
+        const isRepeat = false;
 
         if (!selfMatch && (allowSameDevice || !sameDevice) && genderMatch && partnerPrefMatch && !blocked && !isRepeat) {
             const stillConnected = await this.isSocketActive(u.id);
@@ -309,7 +331,7 @@ setInterval(() => {
 // Rate Limiter Middleware (Architecture Requirement)
 const apiRequests = new Map(); // IP -> { count, startTime }
 function rateLimiter(req, res, next) {
-  const ip = req.ip || req.connection.remoteAddress;
+  const ip = pseudonymize(req.ip || req.connection.remoteAddress);
   const now = Date.now();
   const windowMs = 60000; // 1 minute
   const limit = 30; // 30 requests per minute
@@ -410,16 +432,12 @@ io.on('connection', async (socket) => {
       return;
     }
     // Check for active bans (Redis-Backed)
-    const banInfo = await getBans(userData.deviceId);
+    const pseudoId = pseudonymize(userData.deviceId);
+    const banInfo = await getBans(pseudoId);
     if (banInfo) {
-      const now = Date.now();
-      if (now < banInfo.expiry) {
-        const hoursLeft = Math.ceil((banInfo.expiry - now) / (1000 * 60 * 60));
-        socket.emit('error', { message: `Your device is currently banned due to community reports. Expires in ${hoursLeft}h.` });
-        return;
-      } else {
-        await clearBan(userData.deviceId); // Ban expired
-      }
+      const hoursLeft = Math.max(1, Math.ceil((banInfo.expiry - Date.now()) / (1000 * 60 * 60)));
+      socket.emit('error', { message: `Your device is currently banned due to community reports. Expires in ${hoursLeft}h.` });
+      return;
     }
 
     // Validate Profile
@@ -430,7 +448,7 @@ io.on('connection', async (socket) => {
     }
 
     // Enforce Daily Match Limit (Redis-Backed)
-    const currentMatches = await getMatchCount(userData.deviceId);
+    const currentMatches = await getMatchCount(pseudoId);
     if (currentMatches >= DAILY_MATCH_LIMIT) {
       socket.emit('error', { message: 'Daily match limit reached. Please return tomorrow.' });
       return;
@@ -451,8 +469,7 @@ io.on('connection', async (socket) => {
       bio: userData.bio,
       gender: userData.gender,
       matchPreference: userData.matchPreference,
-      deviceId: userData.deviceId,
-      lastPartnerId: userData.lastPartnerId
+      deviceId: pseudoId
     };
     
     
@@ -473,9 +490,6 @@ io.on('connection', async (socket) => {
 
       metrics.totalMatches++;
       metrics.activeSessions++;
-
-      user.lastPartnerId = partner.deviceId;
-      partner.lastPartnerId = user.deviceId;
 
       // Increment Match Counts (Redis-Backed)
       await incrementMatchCount(user.deviceId);
@@ -595,7 +609,10 @@ app.post('/api/nuclear-reset', requireAdmin, async (req, res) => {
  * Phase 8/9: Admin Analytics API (Redis-Backed)
  */
 app.get('/api/admin/metrics', requireAdmin, async (req, res) => {
-  const bansCount = await pubClient.hLen(REDIS_KEYS.BANS);
+  let bansCount = 0;
+  for await (const _key of pubClient.scanIterator({ MATCH: `${REDIS_KEYS.BAN_PREFIX}*`, COUNT: 100 })) {
+    bansCount++;
+  }
   const queueSize = await pubClient.lLen(REDIS_KEYS.QUEUE);
   const reportsTotal = parseInt((await pubClient.get(REDIS_KEYS.REPORTS_TOTAL)) || '0', 10);
   

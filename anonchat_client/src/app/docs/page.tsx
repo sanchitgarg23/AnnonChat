@@ -20,7 +20,7 @@ export default function DocsPage() {
           <h2 className="text-2xl font-black tracking-tight text-main">Core Features</h2>
           <ul className="list-disc pl-6 text-sm text-gray-600 space-y-2">
             <li>Anonymous onboarding with no email or phone required.</li>
-            <li>Device fingerprinting for daily limits and abuse prevention.</li>
+            <li>Hashed device ID (rotating 30-day salt) for daily limits and abuse prevention. See the Privacy page for details.</li>
             <li>AI gender verification from live camera capture only.</li>
             <li>Realtime 1-to-1 chat using WebSockets.</li>
             <li>Ephemeral sessions with reporting and blocking tools.</li>

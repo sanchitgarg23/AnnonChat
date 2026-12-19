@@ -13,6 +13,9 @@ export default function SubHeader() {
         <Link href="/docs" className="text-[10px] font-black uppercase tracking-widest text-gray-400 hover:text-gray-700 transition-colors">
           Documentation
         </Link>
+        <Link href="/privacy" className="text-[10px] font-black uppercase tracking-widest text-gray-400 hover:text-gray-700 transition-colors">
+          Privacy
+        </Link>
         <div className="px-4 py-1.5 rounded-full border border-gray-100 bg-white text-[10px] font-black uppercase tracking-widest text-gray-400 flex items-center gap-2 shadow-sm">
           <span className="text-secondary">🔒</span>
           Secure Session
