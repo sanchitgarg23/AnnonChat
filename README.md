@@ -1,4 +1,4 @@
-# AnonChat - Hackathon Submission (Klymo Ascent 1.0)
+# AnonChat
 
 AnonChat is a privacy-first, real-time, 1-to-1 anonymous chat platform with AI-backed human verification, safety controls, and a Redis-powered matchmaking queue. The system is built to be stateless for chat content and scalable across multiple server instances.
 
@@ -102,7 +102,7 @@ Chat content is never stored.
 
 ### System Components
 
-1. **Next.js Client (`klymo_client`)**
+1. **Next.js Client (`anonchat_client`)**
 2. **Node.js + Socket.IO Server (`server/index.js`)**
 3. **Redis (Queue + Adapter + Safety State)**
 4. **Python Gender Verification Service (`server/gender-service`)**
@@ -188,8 +188,8 @@ This design allows horizontal scaling because:
 
 1. `POST /api/verify`
 2. `GET /api/stats`
-3. `GET /api/admin/metrics`
-4. `GET /api/nuclear-reset`
+3. `GET /api/admin/metrics` (requires `x-admin-key` header)
+4. `POST /api/nuclear-reset` (requires `x-admin-key` header)
 5. `GET /healthz`
 
 ## Socket.IO Events
@@ -213,7 +213,7 @@ This design allows horizontal scaling because:
 /server
   index.js
   /gender-service
-/klymo_client
+/anonchat_client
   /src
 ```
 
@@ -238,7 +238,7 @@ python main.py
 
 ### 4. Start the Next.js client
 ```bash
-cd klymo_client
+cd anonchat_client
 npm install
 npm run dev
 ```
@@ -255,11 +255,12 @@ DAILY_MATCH_LIMIT=100
 REPORT_THRESHOLD=5
 REPORT_TTL_SECONDS=604800
 MATCH_COUNT_TTL_SECONDS=172800
-VERIFICATION_TOKEN_SECRET=change_me_in_production
+VERIFICATION_TOKEN_SECRET=<generate with: openssl rand -hex 32>
+ADMIN_KEY=<generate with: openssl rand -hex 24>
 VERIFICATION_TOKEN_TTL_SECONDS=86400
 ```
 
-`klymo_client/.env`
+`anonchat_client/.env`
 ```
 NEXT_PUBLIC_SOCKET_URL=http://127.0.0.1:3002
 NEXT_PUBLIC_API_URL=http://127.0.0.1:3002
@@ -279,7 +280,7 @@ Session teardown details:
 3. The server does not persist chat content at any time.
 4. Any stale queue entries are removed on disconnect via `removeBySocketId`.
 
-## Hackathon Pitch Summary
+## Summary
 
 AnonChat proves that anonymous platforms can be safe by combining:
 1. Privacy-preserving AI verification.

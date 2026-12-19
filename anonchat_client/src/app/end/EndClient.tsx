@@ -19,9 +19,9 @@ function EndPageContent() {
     const newState = !blockUser;
     setBlockUser(newState);
     
-    if (newState && deviceId) {
-      const targetDeviceId = sessionStorage.getItem('report_target');
-      if (targetDeviceId && targetDeviceId !== deviceId) {
+    if (newState) {
+      const room = JSON.parse(sessionStorage.getItem('block_room') || 'null');
+      if (room?.roomId && room?.roomKey) {
         const socket = io(SOCKET_URL, {
           reconnection: true,
           reconnectionAttempts: 5,
@@ -29,10 +29,7 @@ function EndPageContent() {
           transports: ['websocket', 'polling']
         });
         socket.on('connect', () => {
-          socket.emit('block_user', { 
-            myDeviceId: deviceId, 
-            targetDeviceId: targetDeviceId 
-          });
+          socket.emit('block_user', { roomId: room.roomId, roomKey: room.roomKey });
           setTimeout(() => socket.disconnect(), 1000);
         });
       }

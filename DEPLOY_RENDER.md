@@ -2,7 +2,7 @@
 
 This project runs as three services on Render:
 - `server` (Node.js + Socket.IO backend)
-- `klymo_client` (Next.js frontend)
+- `anonchat_client` (Next.js frontend)
 - `gender-service` (FastAPI microservice)
 
 It also needs a Render Redis instance for matchmaking and cross‑server state.
@@ -22,6 +22,7 @@ Environment variables:
 - `CLIENT_ORIGINS` = `https://<your-frontend>.onrender.com`
 - `GENDER_SERVICE_URL` = `https://<your-gender-service>.onrender.com`
 - `VERIFICATION_TOKEN_SECRET` = strong random string (required in production)
+- `ADMIN_KEY` = strong random string (protects admin endpoints)
 - `HF_API_TOKEN` = optional (only if you plan to call Hugging Face from server)
 - Optional tuning:
   - `DAILY_MATCH_LIMIT` (default `100`)
@@ -44,7 +45,7 @@ Notes:
 
 ## 4) Deploy Frontend (Next.js)
 Create a **Web Service** with:
-- Root Directory: `klymo_client`
+- Root Directory: `anonchat_client`
 - Build Command: `npm ci && npm run build`
 - Start Command: `npm start`
 

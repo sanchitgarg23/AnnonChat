@@ -26,11 +26,22 @@ interface Metrics {
 export default function AdminMetricsPage() {
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [loading, setLoading] = useState(true);
+  const [adminKey, setAdminKey] = useState('');
+  const [keyInput, setKeyInput] = useState('');
+  const [authError, setAuthError] = useState(false);
 
   useEffect(() => {
+    if (!adminKey) return;
     const fetchMetrics = async () => {
       try {
-        const res = await fetch(`${API_BASE_URL}/api/admin/metrics`);
+        const res = await fetch(`${API_BASE_URL}/api/admin/metrics`, {
+          headers: { 'x-admin-key': adminKey }
+        });
+        if (res.status === 403) {
+          setAuthError(true);
+          setAdminKey('');
+          return;
+        }
         const data = await res.json();
         setMetrics(data);
         setLoading(false);
@@ -41,7 +52,28 @@ export default function AdminMetricsPage() {
     fetchMetrics();
     const interval = setInterval(fetchMetrics, 5000);
     return () => clearInterval(interval);
-  }, []);
+  }, [adminKey]);
+
+  if (!adminKey) return (
+    <div className="min-h-screen bg-black flex items-center justify-center">
+      <form
+        onSubmit={(e) => { e.preventDefault(); setAuthError(false); setAdminKey(keyInput); setKeyInput(''); }}
+        className="flex flex-col gap-4 w-72"
+      >
+        <input
+          type="password"
+          value={keyInput}
+          onChange={(e) => setKeyInput(e.target.value)}
+          placeholder="Admin key"
+          className="px-4 py-3 rounded-xl bg-white/10 text-white outline-none"
+        />
+        {authError && <p className="text-red-500 text-xs font-bold">Invalid admin key.</p>}
+        <button type="submit" className="px-4 py-3 rounded-xl bg-blue-600 text-white font-black uppercase tracking-widest text-xs">
+          Unlock
+        </button>
+      </form>
+    </div>
+  );
 
   if (loading) return (
     <div className="min-h-screen bg-black flex items-center justify-center">

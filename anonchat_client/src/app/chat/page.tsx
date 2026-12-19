@@ -35,7 +35,7 @@ export default function ChatPage() {
     }
     sessionStorage.removeItem('current_room');
     sessionStorage.removeItem('partner_info');
-    sessionStorage.removeItem('report_target'); 
+    sessionStorage.removeItem('room_key');
     
     DeviceIdentity.incrementMatchCount();
     router.push('/end');
@@ -44,8 +44,9 @@ export default function ChatPage() {
   useEffect(() => {
     const storedRoom = sessionStorage.getItem('current_room');
     const storedPartner = sessionStorage.getItem('partner_info');
+    const storedKey = sessionStorage.getItem('room_key');
 
-    if (!storedRoom || !storedPartner) {
+    if (!storedRoom || !storedPartner || !storedKey) {
       router.push('/profile');
       return;
     }
@@ -65,7 +66,7 @@ export default function ChatPage() {
 
     socket.on('connect', () => {
       setOwnId(socket.id || null);
-      socket.emit('join_room', storedRoom);
+      socket.emit('join_room', { roomId: storedRoom, roomKey: storedKey });
     });
 
     socket.on('receive_message', (msg: Message) => {
@@ -275,14 +276,16 @@ export default function ChatPage() {
                 <button 
                   type="button" 
                   onClick={() => {
-                    if (socketRef.current && partner) {
+                    const key = sessionStorage.getItem('room_key');
+                    if (socketRef.current && roomId && key) {
                       socketRef.current.emit('report_user', { 
-                        reporterDeviceId: deviceId, 
-                        targetDeviceId: partner.deviceId, 
+                        roomId, 
+                        roomKey: key, 
                         reason: 'User reported via chat button' 
                       });
                     }
-                    sessionStorage.setItem('report_target', partner?.deviceId || '');
+                    // Keep room credentials so the end page can still block this partner.
+                    sessionStorage.setItem('block_room', JSON.stringify({ roomId, roomKey: key }));
                     router.push('/end?report=true');
                   }}
                   className="flex-1 rounded-2xl border border-red-100 bg-red-50 text-red-500 text-[10px] font-black uppercase tracking-widest hover:bg-red-500 hover:text-white transition-all active:scale-95"

@@ -17,8 +17,7 @@ const normalizeBaseUrl = (url) => (url ? url.replace(/\/$/, '') : url);
 
 const DEFAULT_CLIENT_ORIGINS = [
   'http://localhost:3000',
-  'http://127.0.0.1:3000',
-  'https://klymo-client-cnxt.vercel.app'
+  'http://127.0.0.1:3000'
 ];
 const envOrigins = (process.env.CLIENT_ORIGINS || process.env.CLIENT_ORIGIN || '')
   .split(',')
@@ -37,7 +36,8 @@ const corsOptions = {
     if (allowedOrigins.has(normalized)) return callback(null, true);
     return callback(new Error('Not allowed by CORS'));
   },
-  credentials: true
+  credentials: true,
+  allowedHeaders: ['Content-Type', 'x-admin-key']
 };
 
 const DAILY_MATCH_LIMIT = Number(process.env.DAILY_MATCH_LIMIT || 100);
@@ -46,9 +46,26 @@ const REPORT_TTL_SECONDS = Number(process.env.REPORT_TTL_SECONDS || 7 * 24 * 60 
 const MATCH_COUNT_TTL_SECONDS = Number(process.env.MATCH_COUNT_TTL_SECONDS || 48 * 60 * 60);
 const GENDER_SERVICE_URL = normalizeBaseUrl(process.env.GENDER_SERVICE_URL || 'http://localhost:8000');
 const VERIFICATION_TOKEN_TTL_SECONDS = Number(process.env.VERIFICATION_TOKEN_TTL_SECONDS || 24 * 60 * 60);
-const VERIFICATION_TOKEN_SECRET = process.env.VERIFICATION_TOKEN_SECRET || 'dev_only_change_me';
-if (!process.env.VERIFICATION_TOKEN_SECRET) {
-  console.warn('WARNING: VERIFICATION_TOKEN_SECRET is not set. Use a strong secret in production.');
+let VERIFICATION_TOKEN_SECRET = process.env.VERIFICATION_TOKEN_SECRET;
+if (!VERIFICATION_TOKEN_SECRET) {
+  if (process.env.NODE_ENV === 'production') {
+    console.error('FATAL: VERIFICATION_TOKEN_SECRET must be set in production.');
+    process.exit(1);
+  }
+  // Dev only: random per-process secret (tokens stop working after a restart).
+  VERIFICATION_TOKEN_SECRET = crypto.randomBytes(32).toString('hex');
+  console.warn('WARNING: VERIFICATION_TOKEN_SECRET not set; using a temporary random secret.');
+}
+
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+function requireAdmin(req, res, next) {
+  const provided = String(req.get('x-admin-key') || '');
+  const ok =
+    ADMIN_KEY &&
+    provided.length === ADMIN_KEY.length &&
+    crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(ADMIN_KEY));
+  if (!ok) return res.status(403).json({ error: 'Forbidden' });
+  next();
 }
 
 function signVerificationToken(payload) {
@@ -107,8 +124,32 @@ const REDIS_KEYS = {
   MATCH_COUNTS_PREFIX: 'anonchat:match_counts:',
   QUEUE: 'anonchat:queue',
   REPORTS_TOTAL: 'anonchat:reports:total',
-  REPORTS_SET_PREFIX: 'anonchat:reports:'
+  REPORTS_SET_PREFIX: 'anonchat:reports:',
+  ROOM_PREFIX: 'anonchat:room:'
 };
+const ROOM_TTL_SECONDS = 2 * 60 * 60;
+const BLOCK_TTL_SECONDS = 30 * 24 * 60 * 60;
+
+// A room maps per-participant secret keys -> deviceId. Keys are only ever sent to
+// that participant, so the server can tell who is who without exposing deviceIds.
+async function createRoom(roomId, deviceA, deviceB) {
+  const keyA = crypto.randomBytes(16).toString('hex');
+  const keyB = crypto.randomBytes(16).toString('hex');
+  const key = REDIS_KEYS.ROOM_PREFIX + roomId;
+  await pubClient.hSet(key, { [keyA]: deviceA, [keyB]: deviceB });
+  await pubClient.expire(key, ROOM_TTL_SECONDS);
+  return { keyA, keyB };
+}
+
+async function resolveRoom(roomId, roomKey) {
+  if (typeof roomId !== 'string' || typeof roomKey !== 'string') return null;
+  if (!roomId.startsWith('room_') || roomId.length > 200) return null;
+  const members = await pubClient.hGetAll(REDIS_KEYS.ROOM_PREFIX + roomId);
+  const me = members[roomKey];
+  if (!me) return null;
+  const partnerKey = Object.keys(members).find((k) => k !== roomKey);
+  return { me, partner: partnerKey ? members[partnerKey] : null };
+}
 
 function getDailyMatchKey() {
   const today = new Date().toISOString().slice(0, 10);
@@ -134,6 +175,7 @@ async function isBlocked(myDeviceId, targetDeviceId) {
 
 async function addBlock(myDeviceId, targetDeviceId) {
   await pubClient.sAdd(REDIS_KEYS.BLOCKS + myDeviceId, targetDeviceId);
+  await pubClient.expire(REDIS_KEYS.BLOCKS + myDeviceId, BLOCK_TTL_SECONDS);
 }
 
 async function getMatchCount(deviceId) {
@@ -184,7 +226,6 @@ class RedisMatchQueue {
   async add(user) {
     // Store full user data in Redis List as a JSON string
     await pubClient.lPush(REDIS_KEYS.QUEUE, JSON.stringify({ ...user, timestamp: Date.now() }));
-    console.log(`Queue: Added ${user.nickname} to Redis Pool.`);
   }
 
   async remove(socketId) {
@@ -257,10 +298,13 @@ class RedisMatchQueue {
 
 // Data Cleanup Policy (Bucket G/4)
 // Automatically clear old match counts every 24 hours to maintain "Controlled Anonymity"
+// Drop rate-limiter IP entries as soon as their window has expired.
 setInterval(() => {
-  console.log('Privacy Engine: Performing scheduled metadata cleanup...');
-  // Optional: Reset match counts or clear old reports if needed
-}, 24 * 60 * 60 * 1000);
+  const cutoff = Date.now() - 60000;
+  for (const [ip, tracker] of apiRequests) {
+    if (tracker.startTime < cutoff) apiRequests.delete(ip);
+  }
+}, 60000).unref();
 
 // Rate Limiter Middleware (Architecture Requirement)
 const apiRequests = new Map(); // IP -> { count, startTime }
@@ -323,7 +367,6 @@ const BadWordsFilter = require('bad-words');
 const profanityFilter = (typeof BadWordsFilter === 'function') ? new BadWordsFilter() : new BadWordsFilter.Filter();
 
 io.on('connection', async (socket) => {
-  console.log('User connected:', socket.id);
 
   // ... (validateProfile function remains the same, but it's now inside the async block)
   function validateProfile(data) {
@@ -400,13 +443,18 @@ io.on('connection', async (socket) => {
       return;
     }
 
+    // Never keep the verification token (or any extra client fields) in the queue.
     const user = {
       id: socket.id,
       server: process.pid, // Track which server instance the socket belongs to
-      ...userData
+      nickname: userData.nickname,
+      bio: userData.bio,
+      gender: userData.gender,
+      matchPreference: userData.matchPreference,
+      deviceId: userData.deviceId,
+      lastPartnerId: userData.lastPartnerId
     };
     
-    console.log(`Matching for ${user.nickname} (${user.gender}) looking for ${user.matchPreference}`);
     
     let partner;
     try {
@@ -433,55 +481,52 @@ io.on('connection', async (socket) => {
       await incrementMatchCount(user.deviceId);
       await incrementMatchCount(partner.deviceId);
 
-      socket.join(roomId);
+      const { keyA, keyB } = await createRoom(roomId, user.deviceId, partner.deviceId);
+      // Partners only ever see nickname, bio and gender - never deviceId.
+      const publicProfile = (u) => ({ nickname: u.nickname, bio: u.bio, gender: u.gender });
       // Cross-server emit works automatically because of Redis Adapter
-      io.to(partner.id).emit('match_found', { roomId, partner: user });
-      socket.emit('match_found', { roomId, partner: partner });
+      io.to(partner.id).emit('match_found', { roomId, roomKey: keyB, partner: publicProfile(user) });
+      socket.emit('match_found', { roomId, roomKey: keyA, partner: publicProfile(partner) });
       
-      console.log(`Match detected: ${user.nickname} <-> ${partner.nickname}`);
     } else {
       await matchQueue.add(user);
     }
   });
 
-  socket.on('report_user', async ({ reporterDeviceId, targetDeviceId, reason }) => {
-    if (!targetDeviceId) {
+  socket.on('report_user', async ({ roomId, roomKey, reason } = {}) => {
+    const room = await resolveRoom(roomId, roomKey);
+    if (!room || !room.partner) {
       socket.emit('error', { message: 'Invalid report target.' });
       return;
     }
     metrics.totalReports++;
-    reports.push({ 
-      reporter: reporterDeviceId || socket.id, 
-      target: targetDeviceId, 
-      reason, 
-      time: Date.now() 
-    });
-    
-    // Automated Banning Logic (Redis-Backed)
-    const reporter = reporterDeviceId || socket.id;
-    const uniqueReporters = await recordReport(reporter, targetDeviceId);
-    
+    const uniqueReporters = await recordReport(room.me, room.partner);
     if (uniqueReporters >= REPORT_THRESHOLD) {
-      await setBan(targetDeviceId, {
+      await setBan(room.partner, {
         expiry: Date.now() + (24 * 60 * 60 * 1000),
         reason: 'Multiple community reports'
       });
     }
-
-    console.log(`Report filed against ${targetDeviceId}`);
   });
 
-  socket.on('block_user', async ({ myDeviceId, targetDeviceId }) => {
-    if (!myDeviceId || !targetDeviceId || myDeviceId === targetDeviceId) return;
-    await addBlock(myDeviceId, targetDeviceId);
-    console.log(`Block active: ${myDeviceId} -> ${targetDeviceId}`);
+  socket.on('block_user', async ({ roomId, roomKey } = {}) => {
+    const room = await resolveRoom(roomId, roomKey);
+    if (!room || !room.partner || room.me === room.partner) return;
+    await addBlock(room.me, room.partner);
   });
 
-  socket.on('join_room', (roomId) => {
+  socket.on('join_room', async ({ roomId, roomKey } = {}) => {
+    const room = await resolveRoom(roomId, roomKey);
+    if (!room) {
+      socket.emit('error', { message: 'Invalid room.' });
+      return;
+    }
     socket.join(roomId);
   });
 
   socket.on('send_message', ({ roomId, message }) => {
+    if (typeof message !== 'string' || message.length > 2000) return;
+    if (!socket.rooms.has(roomId)) return;
     if (isPIIDetected(message)) {
       socket.emit('error', { message: 'Sharing personal information is not allowed.' });
       return;
@@ -494,6 +539,7 @@ io.on('connection', async (socket) => {
   });
 
   socket.on('send_image', ({ roomId, image }) => {
+    if (!socket.rooms.has(roomId)) return;
     if (!image || typeof image !== 'string' || !image.startsWith('data:image')) return;
     socket.to(roomId).emit('receive_message', {
       senderId: socket.id,
@@ -503,10 +549,12 @@ io.on('connection', async (socket) => {
   });
 
   socket.on('typing', ({ roomId, isTyping }) => {
+    if (!socket.rooms.has(roomId)) return;
     socket.to(roomId).emit('partner_typing', { isTyping });
   });
 
   socket.on('leave_chat', (roomId) => {
+    if (!socket.rooms.has(roomId)) return;
     socket.to(roomId).emit('partner_left');
     socket.leave(roomId);
   });
@@ -528,27 +576,25 @@ io.on('connection', async (socket) => {
         console.error('Queue cleanup error:', err);
       }
     }
-    console.log('User disconnected:', socket.id);
   });
 });
 
 /**
  * Nuclear Reset (Phase 9 - Shared Reset)
  */
-app.get('/api/nuclear-reset', async (req, res) => {
+app.post('/api/nuclear-reset', requireAdmin, async (req, res) => {
   const keys = await pubClient.keys('anonchat:*');
   if (keys.length > 0) {
     await pubClient.del(keys);
   }
   reports.length = 0; // Local reports cleared on the hit server
-  console.log('STORM WARNING: Global Redis Reset Triggered.');
   res.json({ success: true, message: 'All cross-server data wiped.' });
 });
 
 /**
  * Phase 8/9: Admin Analytics API (Redis-Backed)
  */
-app.get('/api/admin/metrics', async (req, res) => {
+app.get('/api/admin/metrics', requireAdmin, async (req, res) => {
   const bansCount = await pubClient.hLen(REDIS_KEYS.BANS);
   const queueSize = await pubClient.lLen(REDIS_KEYS.QUEUE);
   const reportsTotal = parseInt((await pubClient.get(REDIS_KEYS.REPORTS_TOTAL)) || '0', 10);
@@ -661,7 +707,7 @@ app.post('/api/verify', async (req, res) => {
     // Map the response from gender service to frontend format
     if (data.verified === true) {
       metrics.verificationSuccess++;
-      console.log(`Gender Service: Verification successful - Gender: ${data.gender}`);
+      console.log('Gender Service: Verification successful');
       const expiresAt = Date.now() + VERIFICATION_TOKEN_TTL_SECONDS * 1000;
       const token = signVerificationToken({
         deviceId,

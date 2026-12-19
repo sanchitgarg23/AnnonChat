@@ -53,6 +53,7 @@ export default function MatchingPage() {
     socket.on('match_found', (data) => {
       setStatus('Match Found!');
       sessionStorage.setItem('current_room', data.roomId);
+      sessionStorage.setItem('room_key', data.roomKey);
       sessionStorage.setItem('partner_info', JSON.stringify(data.partner));
       
       setTimeout(() => {
